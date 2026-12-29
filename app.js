@@ -308,7 +308,9 @@ window.Sofra = window.Sofra || {};
     try {
       renderer = new THREE.WebGLRenderer({
         canvas: canvas, antialias: true, alpha: true,
-        powerPreference: "high-performance"
+        powerPreference: "high-performance",
+        // ارفض سياق WebGL لو المتصفح شايف إنه رندر سوفت وير (بطيء جداً) بدل ما نتعلّق
+        failIfMajorPerformanceCaveat: true
       });
     } catch (e) { return null; }
     if (!renderer || !renderer.getContext()) return null;
@@ -522,9 +524,44 @@ window.Sofra = window.Sofra || {};
 
     S.heroScene = { renderer: renderer, scene: scene, camera: camera, group: group, lid: lid };
 
+    /* ---------- حارس الأداء ----------
+       لو الجهاز مش قادر يرسم المشهد (أقل من ~10 فريم/ثانية لمدة ثانية كاملة)،
+       نرجع لشكل SVG البديل الموجود بدل ما الصفحة تتعلّق. القياس على زمن الفريم
+       الفعلي مش على عرض الشاشة، فالأجهزة اللي بتشتغل عادي (اللابتوب) ما بتتأثرش.
+       بنبدأ القياس بعد ما شاشة التحميل تخلص، عشان منحسبش زمن التحميل نفسه. */
+    var perfState = 0;    // 0: مستنيين التحميل · 1: بنقيس · 2: خلصنا
+    var perfLast = 0;     // وقت آخر فريم
+    var perfFirst = 0;    // بداية نافذة القياس
+    var perfGaps = [];    // الفجوات بين الفريمات
+    var degraded = false; // قررنا نرجع للبديل
+
+    function checkPerf(t) {
+      if (perfState === 2) return;
+      if (perfState === 0) {
+        if (document.body && document.body.classList.contains("is-loaded")) { perfState = 1; perfLast = t; }
+        return;
+      }
+      var gap = t - perfLast;
+      perfLast = t;
+      // لو التاب كان في الخلفية، الفجوة بتكبر من غير ما يكون الجهاز بطيء: نبدأ من جديد
+      if (gap > 1000) { perfGaps.length = 0; perfFirst = 0; return; }
+      if (!perfFirst) perfFirst = t;
+      perfGaps.push(gap);
+      if (perfGaps.length < 3) return;
+      if (perfGaps.length < 24 && t - perfFirst < 1200) return;
+      perfState = 2;
+      var sorted = perfGaps.slice().sort(function (a, b) { return a - b; });
+      var median = sorted[Math.floor(sorted.length / 2)];
+      if (median > 100) {  // أقل من ~10 فريم في الثانية
+        degraded = true;
+        showFallback();
+      }
+    }
+
     S.onFrame(function (t, dt) {
-      if (!visible) return;
+      if (degraded || !visible) return;
       render(reduceMotion ? 0 : dt);
+      checkPerf(t);
     });
 
     return { resize: resize };
